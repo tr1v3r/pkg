@@ -247,7 +247,11 @@ func TestRoundTrip_Atom(t *testing.T) {
 		got := feed2.Entries[i]
 		assertEqual(t, "entry title", got.Title, orig.Title)
 		assertEqual(t, "entry id", got.ID, orig.ID)
-		assertEqual(t, "entry content", got.Content.String(), orig.Content.String())
+		wantContent := orig.Content.Body
+		if wantContent == "" && orig.Summary.Body == "" {
+			wantContent = orig.Title
+		}
+		assertEqual(t, "entry content", got.Content.String(), wantContent)
 		assertEqual(t, "entry summary", got.Summary.String(), orig.Summary.String())
 	}
 }
@@ -474,7 +478,7 @@ func TestAtomJSONFeedContentType(t *testing.T) {
 		{"html content", text, html, "", html.Body},
 		{"HTML media type", text, AtomText{Type: "text/html; charset=utf-8", Body: html.Body}, "", html.Body},
 		{"plain media type", html, AtomText{Type: "text/plain", Body: text.Body}, text.Body, ""},
-		{"external content", text, AtomText{Src: "https://example.org/article"}, "", ""},
+		{"external content", text, AtomText{Src: "https://example.org/article"}, text.Body, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			feed := Feed{Entries: []Entry{{Summary: tt.summary, Content: tt.content}}}
