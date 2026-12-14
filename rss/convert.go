@@ -90,16 +90,24 @@ func (f *Feed) ToJSONFeed() *JSONFeed {
 	}
 
 	for _, entry := range f.Entries {
-		content := entry.Content.Body
-		if content == "" && entry.Content.Src == "" {
-			// fall back to summary when the entry has no content
-			content = entry.Summary.Body
-		}
 		ji := JSONFeedItem{
-			ID:          entry.ID,
-			Title:       entry.Title,
-			Summary:     entry.Summary.Body,
-			ContentHTML: content,
+			ID:      entry.ID,
+			Title:   entry.Title,
+			Summary: entry.Summary.Body,
+		}
+
+		content := entry.Content
+		if content.Body == "" && content.Src == "" {
+			content = entry.Summary
+		}
+		// XML parsing already decoded character references. Only markup
+		// types should be interpreted as HTML, even if text contains tags.
+		kind, _, _ := strings.Cut(content.Type, ";")
+		switch strings.ToLower(strings.TrimSpace(kind)) {
+		case atomTypeHTML, "xhtml", "text/html", "application/xhtml+xml":
+			ji.ContentHTML = content.Body
+		default:
+			ji.ContentText = content.Body
 		}
 
 		if entry.Published != "" {
@@ -111,7 +119,7 @@ func (f *Feed) ToJSONFeed() *JSONFeed {
 
 		for _, a := range entry.Authors {
 			if a.Name != "" || a.URI != "" {
-				ji.Authors = append(ji.Authors, JSONFeedAuthor{Name: a.Name, URL: a.URI, Avatar: a.Email})
+				ji.Authors = append(ji.Authors, JSONFeedAuthor{Name: a.Name, URL: a.URI})
 			}
 		}
 

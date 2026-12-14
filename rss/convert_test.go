@@ -95,7 +95,7 @@ func TestAtom_ToJSONFeed(t *testing.T) {
 	assertEqual(t, "item[0].ID", item1.ID, "urn:uuid:1")
 	assertEqual(t, "item[0].Title", item1.Title, "Atom Entry One")
 	assertEqual(t, "item[0].Summary", item1.Summary, "A brief summary")
-	assertEqual(t, "item[0].ContentHTML", item1.ContentHTML, "Full entry content here")
+	assertEqual(t, "item[0].ContentText", item1.ContentText, "Full entry content here")
 	assertEqual(t, "item[0].URL", item1.URL, "https://example.com/atom/1") // first alternate link
 	assertEqual(t, "item[0].authors count", len(item1.Authors), 1)
 	assertEqual(t, "item[0].author name", item1.Authors[0].Name, "Jane")
@@ -337,7 +337,7 @@ func TestAtom_ToJSONFeed_Full(t *testing.T) {
 	assertEqual(t, "title", item.Title, "Post")
 	assertEqual(t, "url", item.URL, "https://blog.example.com/post/42")
 	assertEqual(t, "summary", item.Summary, "Brief")
-	assertEqual(t, "content_html", item.ContentHTML, "Full content")
+	assertEqual(t, "content_text", item.ContentText, "Full content")
 	assertEqual(t, "date_published", item.DatePublished, "2025-01-05T10:00:00Z")
 	assertEqual(t, "date_modified", item.DateModified, "2025-01-05T12:00:00Z")
 	assertEqual(t, "author name", item.Authors[0].Name, "Alice")
@@ -423,5 +423,65 @@ func TestJSONFeed_ToAtom_Serialize(t *testing.T) {
 	}
 	if !strings.Contains(xmlStr, "<entry>") {
 		t.Error("serialized XML should contain <entry>")
+	}
+}
+
+func TestAtomJSONFeedTextAndAuthors(t *testing.T) {
+	feed, err := ParseAtom([]byte(`<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+		<summary>A &lt;b&gt; B &amp;lt;</summary>
+		<author><name>Ada</name><uri>https://example.org/ada</uri><email>ada@example.org</email></author>
+		<author><email>only@example.org</email></author>
+	</entry><entry>
+		<summary type="html">&lt;b&gt;A &amp;amp; B&lt;/b&gt;</summary>
+		<author><name>Lee</name></author>
+		<author><uri>https://example.org/kim</uri></author>
+	</entry></feed>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(feed.ToJSONFeed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseJSONFeed(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := got.Items[0]
+	assertEqual(t, "summary", item.Summary, "A <b> B &lt;")
+	assertEqual(t, "content_text", item.ContentText, item.Summary)
+	assertEqual(t, "content_html", item.ContentHTML, "")
+	assertEqual(t, "authors", item.Authors, []JSONFeedAuthor{{Name: "Ada", URL: "https://example.org/ada"}})
+
+	markup := got.Items[1]
+	assertEqual(t, "content_html", markup.ContentHTML, "<b>A &amp; B</b>")
+	assertEqual(t, "content_text", markup.ContentText, "")
+	assertEqual(t, "authors", markup.Authors, []JSONFeedAuthor{{Name: "Lee"}, {URL: "https://example.org/kim"}})
+}
+
+func TestAtomJSONFeedContentType(t *testing.T) {
+	text := AtomText{Type: "text", Body: "A <b> B"}
+	html := AtomText{Type: "html", Body: "<b>A &amp; B</b>"}
+	for _, tt := range []struct {
+		name               string
+		summary, content   AtomText
+		wantText, wantHTML string
+	}{
+		{"text summary", text, AtomText{}, text.Body, ""},
+		{"html summary", html, AtomText{}, "", html.Body},
+		{"default content", html, AtomText{Body: text.Body}, text.Body, ""},
+		{"text content", html, text, text.Body, ""},
+		{"html content", text, html, "", html.Body},
+		{"HTML media type", text, AtomText{Type: "text/html; charset=utf-8", Body: html.Body}, "", html.Body},
+		{"plain media type", html, AtomText{Type: "text/plain", Body: text.Body}, text.Body, ""},
+		{"external content", text, AtomText{Src: "https://example.org/article"}, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			feed := Feed{Entries: []Entry{{Summary: tt.summary, Content: tt.content}}}
+			item := feed.ToJSONFeed().Items[0]
+			assertEqual(t, "summary", item.Summary, tt.summary.Body)
+			assertEqual(t, "content_text", item.ContentText, tt.wantText)
+			assertEqual(t, "content_html", item.ContentHTML, tt.wantHTML)
+		})
 	}
 }
