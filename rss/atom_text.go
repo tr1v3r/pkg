@@ -124,9 +124,61 @@ func (t AtomText) forJSONFeed() AtomText {
 	return t
 }
 
-func htmlVoid(name string) bool {
+const htmlInput = "input"
+
+func htmlNamespace(space string) bool {
+	return space == "http://www.w3.org/1999/xhtml" || space == ""
+}
+
+// hiddenHTML recognizes structural hiding only. Do not interpret stylesheets
+// or treat attributes from other XML namespaces as HTML attributes.
+func hiddenHTML(e xml.StartElement) bool {
+	if !htmlNamespace(e.Name.Space) {
+		return false
+	}
+	name := strings.ToLower(e.Name.Local)
 	switch name {
-	case "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr":
+	case "head", "script", "style", "template", "title":
+		return true
+	}
+	for _, a := range e.Attr {
+		if a.Name.Space != "" {
+			continue
+		}
+		if strings.EqualFold(a.Name.Local, "hidden") {
+			return true
+		}
+		if name == htmlInput && strings.EqualFold(a.Name.Local, "type") &&
+			strings.EqualFold(strings.TrimSpace(a.Value), "hidden") {
+			return true
+		}
+	}
+	return false
+}
+
+func rendersWithoutText(name xml.Name) bool {
+	switch name.Space {
+	case "http://www.w3.org/2000/svg":
+		return name.Local == "svg"
+	case "http://www.w3.org/1998/Math/MathML":
+		return name.Local == "math"
+	}
+	if !htmlNamespace(name.Space) {
+		return false
+	}
+	switch strings.ToLower(name.Local) {
+	case "img", "audio", "video", "iframe", "embed", "object", "canvas", "svg", "math", htmlInput, "hr":
+		return true
+	}
+	return false
+}
+
+func htmlVoid(name xml.Name) bool {
+	if !htmlNamespace(name.Space) {
+		return false
+	}
+	switch strings.ToLower(name.Local) {
+	case "area", "base", "br", "col", "embed", "hr", "img", htmlInput, "link", "meta", "param", "source", "track", "wbr":
 		return true
 	}
 	return false
@@ -135,11 +187,11 @@ func htmlVoid(name string) bool {
 // xhtmlToHTML uses token offsets to omit only XHTML void end tags. Copying
 // the original spans preserves entity escaping, attributes and foreign XML.
 func xhtmlToHTML(body string) string {
-	const xhtml = "http://www.w3.org/1999/xhtml"
 	d := xml.NewDecoder(strings.NewReader(body))
 	var out strings.Builder
 	var from int64
 	visible := false
+	hiddenDepth := 0
 	for {
 		before := d.InputOffset()
 		token, err := d.Token()
@@ -152,15 +204,20 @@ func xhtmlToHTML(body string) string {
 		}
 		switch v := token.(type) {
 		case xml.CharData:
-			visible = visible || strings.TrimSpace(string(v)) != ""
+			if hiddenDepth == 0 && strings.TrimSpace(string(v)) != "" {
+				visible = true
+			}
 		case xml.StartElement:
-			// Replaced elements and graphics can render without text.
-			switch v.Name.Local {
-			case "img", "audio", "video", "iframe", "embed", "object", "canvas", "svg", "math", "input", "hr":
+			if hiddenDepth > 0 || hiddenHTML(v) {
+				hiddenDepth++
+			} else if rendersWithoutText(v.Name) {
 				visible = true
 			}
 		case xml.EndElement:
-			if (v.Name.Space == xhtml || v.Name.Space == "") && htmlVoid(v.Name.Local) {
+			if hiddenDepth > 0 {
+				hiddenDepth--
+			}
+			if htmlVoid(v.Name) {
 				out.WriteString(body[from:before])
 				from = d.InputOffset()
 			}

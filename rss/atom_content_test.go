@@ -19,6 +19,8 @@ func TestAtomInlineContentXML(t *testing.T) {
 	const body = div + `<p>A &amp; B &lt;b&gt; &amp;lt; <a href="/?x=1&amp;y=2">link</a></p></div>`
 	const brief = div + "<em>brief</em></div>"
 	const summary = `<summary type="xhtml"><x:div><x:em>brief</x:em></x:div></summary>`
+	const start = `<summary>brief</summary><content type="xhtml"><x:div>`
+	const end = `</x:div></content>`
 	const binary = `<content type="image/png">YWJj</content>`
 	src := `<content type="text/html" src="` + server.URL + `"/>`
 	for _, tt := range []struct {
@@ -35,6 +37,25 @@ func TestAtomInlineContentXML(t *testing.T) {
 		{"blank nested div", `<content type="xhtml"><x:div><x:p> &#xA0; </x:p></x:div></content>` + summary, brief, "", brief},
 		{"blank summary", `<summary type="xhtml"><x:div>  </x:div></summary>`, "", "Title", ""},
 		{"empty body without summary", `<content type="xhtml"><x:div> </x:div></content>`, "", "Title", ""},
+		{"hidden input", start + `<x:input type="hidden"/>` + end, "brief", "brief", ""},
+		{"mixed case hidden input", start + `<x:INPUT TYPE=" HiDdEn "/>` + end, "brief", "brief", ""},
+		{"foreign image", start + `<img xmlns="urn:custom" src="a"/>` + end, "brief", "brief", ""},
+		{"prefixed foreign image", start + `<z:img xmlns:z="urn:custom"/>` + end, "brief", "brief", ""},
+		{"hidden summary", `<summary type="xhtml"><x:div><x:input type="HIDDEN"/></x:div></summary>`, "", "Title", ""},
+		{"visible input", start + `<x:input type="text"/>` + end, "brief", "", div + `<input type="text"></div>`},
+		{"foreign type attribute", start + `<x:input xmlns:f="https://example.org/custom" f:type="hidden"/>` + end,
+			"brief", "", div + `<input xmlns:custom="https://example.org/custom" custom:type="hidden"></div>`},
+		{"hidden then image", start + `<x:input type="hidden"/><x:img src="photo"/>` + end,
+			"brief", "", div + `<input type="hidden"><img src="photo"></div>`},
+		{"uppercase image", start + `<x:IMG src="photo"/>` + end, "brief", "", div + `<IMG src="photo"></div>`},
+		{"mixed input and text", start + `<x:input type="hidden"/>A<x:BR/>B` + end, "brief", "", div + `<input type="hidden">A<BR>B</div>`},
+		{"foreign then real image", start + `<img xmlns="urn:custom"/><x:img src="a"/>` + end,
+			"brief", "", div + `<img xmlns="urn:custom"></img><img src="a"></div>`},
+		{"hidden subtree", start + `<x:p hidden="hidden"><x:img src="photo"/>text</x:p>` + end, "brief", "brief", ""},
+		{"hidden then visible", start + `<x:p hidden="">text</x:p>visible` + end, "brief", "", div + `<p hidden="">text</p>visible</div>`},
+		{"non-rendered markup", start + `<x:style>p{}</x:style><x:template>text</x:template>` + end, "brief", "brief", ""},
+		{"SVG image", start + `<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>` + end,
+			"brief", "", div + `<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"></path></svg></div>`},
 		{"image alone", `<summary>brief</summary><content type="xhtml"><x:div><x:img src="a&amp;b"/></x:div></content>`,
 			"brief", "", div + `<img src="a&amp;b"></div>`},
 		{"mixed void and normal", `<content type="xhtml"><x:div>A<x:br/>B<x:hr/><x:span/><x:img src="pic"/>C &lt;/br&gt;</x:div></content>`,
