@@ -69,6 +69,7 @@ func (t AtomText) MarshalXML(enc *xml.Encoder, start xml.StartElement) error {
 // fragment. Token resolves even prefixes declared on the feed. Re-encode
 // expanded names and character data without decoding HTML entities again.
 func copyXHTML(enc *xml.Encoder, d *xml.Decoder, standalone bool) error {
+	const xmlns = "xmlns"
 	var spaces []string
 	for {
 		tok, err := d.Token()
@@ -82,13 +83,13 @@ func copyXHTML(enc *xml.Encoder, d *xml.Decoder, standalone bool) error {
 		case xml.StartElement:
 			attrs := v.Attr[:0]
 			for _, a := range v.Attr {
-				if a.Name.Space != "xmlns" && a.Name != (xml.Name{Local: "xmlns"}) {
+				if a.Name.Space != xmlns && a.Name != (xml.Name{Local: xmlns}) {
 					attrs = append(attrs, a)
 				}
 			}
 			// Declare the default namespace only where it changes.
 			if len(spaces) == 0 || spaces[len(spaces)-1] != v.Name.Space {
-				attrs = append(attrs, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: v.Name.Space})
+				attrs = append(attrs, xml.Attr{Name: xml.Name{Local: xmlns}, Value: v.Name.Space})
 			}
 			spaces = append(spaces, v.Name.Space)
 			v.Attr = attrs
@@ -112,4 +113,65 @@ func copyXHTML(enc *xml.Encoder, d *xml.Decoder, standalone bool) error {
 			return err
 		}
 	}
+}
+
+// forJSONFeed converts a copy, leaving the original XML available for
+// marshaling. An empty XHTML wrapper should not hide a summary or title.
+func (t AtomText) forJSONFeed() AtomText {
+	if isXHTML(t.mediaType()) && t.Src == "" {
+		t.Body = xhtmlToHTML(t.Body)
+	}
+	return t
+}
+
+func htmlVoid(name string) bool {
+	switch name {
+	case "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr":
+		return true
+	}
+	return false
+}
+
+// xhtmlToHTML uses token offsets to omit only XHTML void end tags. Copying
+// the original spans preserves entity escaping, attributes and foreign XML.
+func xhtmlToHTML(body string) string {
+	const xhtml = "http://www.w3.org/1999/xhtml"
+	d := xml.NewDecoder(strings.NewReader(body))
+	var out strings.Builder
+	var from int64
+	visible := false
+	for {
+		before := d.InputOffset()
+		token, err := d.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			// A caller may have supplied HTML directly in AtomText.Body.
+			return body
+		}
+		switch v := token.(type) {
+		case xml.CharData:
+			visible = visible || strings.TrimSpace(string(v)) != ""
+		case xml.StartElement:
+			// Replaced elements and graphics can render without text.
+			switch v.Name.Local {
+			case "img", "audio", "video", "iframe", "embed", "object", "canvas", "svg", "math", "input", "hr":
+				visible = true
+			}
+		case xml.EndElement:
+			if (v.Name.Space == xhtml || v.Name.Space == "") && htmlVoid(v.Name.Local) {
+				out.WriteString(body[from:before])
+				from = d.InputOffset()
+			}
+		}
+	}
+	if !visible {
+		return ""
+	}
+	if from == 0 {
+		return body
+	}
+	out.WriteString(body[from:])
+	return out.String()
 }

@@ -110,13 +110,14 @@ func (f *Feed) ToJSONFeed() *JSONFeed {
 	}
 
 	for _, entry := range f.Entries {
+		summary := entry.Summary.forJSONFeed()
 		ji := JSONFeedItem{
 			ID:      entry.ID,
 			Title:   entry.Title,
-			Summary: entry.Summary.Body,
+			Summary: summary.Body,
 		}
 
-		if !ji.setAtomContent(entry.Content) && !ji.setAtomContent(entry.Summary) {
+		if !ji.setAtomContent(entry.Content.forJSONFeed()) && !ji.setAtomContent(summary) {
 			ji.ContentText = entry.Title
 		}
 
