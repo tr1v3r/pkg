@@ -71,7 +71,27 @@ func (r *RSS) ToJSONFeed() *JSONFeed {
 	return jf
 }
 
+// setAtomContent accepts only inline text or markup. External content is
+// never fetched, and binary MIME payloads are not displayable character data.
+func (item *JSONFeedItem) setAtomContent(t AtomText) bool {
+	if t.Src != "" || strings.TrimSpace(t.Body) == "" {
+		return false
+	}
+	kind := t.mediaType()
+	switch {
+	case kind == atomTypeHTML, kind == "text/html", isXHTML(kind):
+		item.ContentHTML = t.Body
+	case kind == "", kind == atomTypeText, strings.HasPrefix(kind, "text/"):
+		item.ContentText = t.Body
+	default:
+		return false
+	}
+	return true
+}
+
 // ToJSONFeed converts an Atom feed to a JSON Feed document.
+// When there is no usable inline content, prefer the typed summary,
+// then the entry title as plain text. A missing title leaves content empty.
 func (f *Feed) ToJSONFeed() *JSONFeed {
 	jf := &JSONFeed{
 		Version: jsonFeedVersion11,
@@ -90,16 +110,15 @@ func (f *Feed) ToJSONFeed() *JSONFeed {
 	}
 
 	for _, entry := range f.Entries {
-		content := entry.Content.Body
-		if content == "" && entry.Content.Src == "" {
-			// fall back to summary when the entry has no content
-			content = entry.Summary.Body
-		}
+		summary := entry.Summary.forJSONFeed()
 		ji := JSONFeedItem{
-			ID:          entry.ID,
-			Title:       entry.Title,
-			Summary:     entry.Summary.Body,
-			ContentHTML: content,
+			ID:      entry.ID,
+			Title:   entry.Title,
+			Summary: summary.Body,
+		}
+
+		if !ji.setAtomContent(entry.Content.forJSONFeed()) && !ji.setAtomContent(summary) {
+			ji.ContentText = entry.Title
 		}
 
 		if entry.Published != "" {
@@ -111,7 +130,7 @@ func (f *Feed) ToJSONFeed() *JSONFeed {
 
 		for _, a := range entry.Authors {
 			if a.Name != "" || a.URI != "" {
-				ji.Authors = append(ji.Authors, JSONFeedAuthor{Name: a.Name, URL: a.URI, Avatar: a.Email})
+				ji.Authors = append(ji.Authors, JSONFeedAuthor{Name: a.Name, URL: a.URI})
 			}
 		}
 
