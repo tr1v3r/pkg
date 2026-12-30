@@ -9,7 +9,7 @@ import (
 // By is the type of a "less" function that defines the ordering of its T arguments.
 type By[T any] func(l, r *T) bool
 
-// Sort is a method on the function type, By, that sorts the argument slice according to the function.
+// Sort sorts items in place using by. The sort is not guaranteed to be stable.
 func (by By[T]) Sort(items []*T) {
 	sort.Sort(&sorter[T]{
 		items: items,
@@ -37,8 +37,12 @@ func ReverseBy[T any](by By[T]) By[T] { return func(l, r *T) bool { return by(r,
 
 // ============ multi sort ============
 
-// MultiBy returns a Sorter that sorts using the less functions, in order.
-// Call its Sort method to sort the data.
+// MultiBy returns a sorter that uses the less functions in order to break ties.
+// With no functions, Sort leaves the input unchanged and Less always returns false.
+// Otherwise, the sort is not guaranteed to be stable.
+//
+// The sorter retains the last slice passed to Sort. Do not call Sort concurrently
+// on the same sorter, even with different slices.
 func MultiBy[T any](less ...By[T]) *multiSorter[T] { return &multiSorter[T]{less: less} }
 
 type multiSorter[T any] struct {
@@ -46,9 +50,13 @@ type multiSorter[T any] struct {
 	less  []By[T]
 }
 
-// Sort sorts the argument slice according to the less functions passed to OrderedBy.
+// Sort sorts items in place using the less functions passed to MultiBy.
 func (ms *multiSorter[T]) Sort(items []*T) {
 	ms.items = items
+	if len(ms.less) == 0 {
+		// sort.Sort may reorder items even when they all compare equal.
+		return
+	}
 	sort.Sort(ms)
 }
 
@@ -64,6 +72,9 @@ func (ms *multiSorter[T]) Swap(i, j int) { ms.items[i], ms.items[j] = ms.items[j
 // less functions until it finds a comparison that discriminates between
 // the two items (one is less than the other).
 func (ms *multiSorter[T]) Less(i, j int) bool {
+	if len(ms.less) == 0 {
+		return false
+	}
 	l, r := ms.items[i], ms.items[j]
 	// Try all but the last comparison.
 	var k int

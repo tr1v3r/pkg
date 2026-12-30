@@ -3,6 +3,7 @@ package sort_test
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/tr1v3r/pkg/sort"
@@ -183,4 +184,43 @@ func deref(items []*int) []int {
 		out = append(out, *it)
 	}
 	return out
+}
+
+func TestMultiByNoComparators(t *testing.T) {
+	first, second := intPtr(2), intPtr(1)
+	items := []*int{first, second}
+	s := sort.MultiBy[int]()
+	s.Sort(items)
+	if items[0] != first || items[1] != second {
+		t.Errorf("Sort changed the order: got %v, want [2 1]", deref(items))
+	}
+	if s.Less(0, 1) || s.Less(1, 0) {
+		t.Error("without comparators all items should compare equal")
+	}
+}
+
+func TestMultiByEmptyComparatorSlice(t *testing.T) {
+	keys := make([]sort.By[int], 0, 2)
+	s := sort.MultiBy(keys...)
+	x := intPtr(2)
+	for _, tc := range []struct {
+		name  string
+		items []*int
+	}{
+		{"multiple", []*int{x, nil, intPtr(1), intPtr(2), x}},
+		{"single", []*int{x}},
+		{"empty", []*int{}},
+		{"nil", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := slices.Clone(tc.items)
+			s.Sort(tc.items)
+			if !slices.Equal(tc.items, want) {
+				t.Errorf("Sort changed the order: got %v, want %v", tc.items, want)
+			}
+			if got := s.Len(); got != len(want) {
+				t.Errorf("Len() = %d, want %d", got, len(want))
+			}
+		})
+	}
 }
