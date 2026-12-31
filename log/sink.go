@@ -1,6 +1,10 @@
 package log
 
-import "io"
+import (
+	"errors"
+	"io"
+	"sync"
+)
 
 // Encoder converts a Record to bytes.
 type Encoder interface {
@@ -17,12 +21,17 @@ func WithLevel(level Level) SinkOption {
 
 // WithAsync enables async (buffered) writing with the given channel size.
 func WithAsync(bufSize int) SinkOption {
-	return func(s *Sink) { s.ch = make(chan []byte, bufSize) }
+	return func(s *Sink) { s.ch = make(chan sinkEntry, bufSize) }
 }
 
 // WithSync disables async writing, overriding a default async sink.
 func WithSync() SinkOption {
 	return func(s *Sink) { s.ch = nil }
+}
+
+type sinkEntry struct {
+	data    []byte
+	flushed chan struct{} // non-nil for a Sync barrier
 }
 
 // Sink is a self-contained output unit: level filter + encoder + writer.
@@ -31,9 +40,14 @@ type Sink struct {
 	enc     Encoder
 	writer  io.Writer
 	closer  io.Closer
-	ch      chan []byte // nil = sync mode
-	done    chan struct{}
-	logFunc func(Record) // if set, called instead of encode+write
+	ch      chan sinkEntry
+	done    chan struct{} // closed when the async drain exits
+	logFunc func(Record)  // if set, called instead of encode+write
+
+	mu        sync.RWMutex // prevents sends from racing with close(ch)
+	closed    bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // newSink creates a Sink with the given encoder, writer, and options.
@@ -54,7 +68,7 @@ func newSink(enc Encoder, w io.Writer, opts ...SinkOption) *Sink {
 }
 
 // Log encodes the record and writes it.
-// Records below the sink's level are dropped.
+// Records below the sink's level or sent to a closed async sink are dropped.
 func (s *Sink) Log(record Record) {
 	if record.Level < s.level {
 		return
@@ -64,8 +78,8 @@ func (s *Sink) Log(record Record) {
 		return
 	}
 	data := s.enc.Encode(record)
-	if s.ch != nil {
-		s.ch <- data
+	if s.done != nil {
+		s.enqueue(sinkEntry{data: data})
 	} else {
 		_, _ = s.writer.Write(data)
 	}
@@ -73,14 +87,31 @@ func (s *Sink) Log(record Record) {
 
 // Write implements io.Writer, writing raw bytes directly to the underlying writer.
 // This allows a Sink to replace gin.DefaultWriter or any io.Writer destination.
+// A closed async sink returns io.ErrClosedPipe.
+// A handler-only sink returns errors.ErrUnsupported for raw bytes.
 func (s *Sink) Write(p []byte) (int, error) {
-	if s.ch != nil {
+	if s.writer == nil {
+		return 0, errors.ErrUnsupported
+	}
+	if s.done != nil {
 		cp := make([]byte, len(p))
 		copy(cp, p)
-		s.ch <- cp
+		if !s.enqueue(sinkEntry{data: cp}) {
+			return 0, io.ErrClosedPipe
+		}
 		return len(p), nil
 	}
 	return s.writer.Write(p)
+}
+
+func (s *Sink) enqueue(entry sinkEntry) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return false
+	}
+	s.ch <- entry
+	return true
 }
 
 // SetLevel changes the minimum level at runtime.
@@ -88,41 +119,46 @@ func (s *Sink) SetLevel(level Level) { s.level = level }
 
 // Sync flushes buffered data.
 func (s *Sink) Sync() {
-	if s.ch == nil {
+	if s.done == nil {
 		if f, ok := s.writer.(interface{ Sync() error }); ok {
 			_ = f.Sync()
 		}
 		return
 	}
-	// Block until drain goroutine has consumed everything in the channel.
-	// Send a sentinel nil to act as a barrier: drain will process all
-	// pending data before reaching the nil, then we know we're flushed.
-	s.ch <- nil
-	<-s.done // wait for drain to signal barrier passed
-	// Restart drain for future writes.
-	s.done = make(chan struct{})
-	go s.drain()
+	// Each caller waits for its own position in the FIFO queue.
+	flushed := make(chan struct{})
+	if s.enqueue(sinkEntry{flushed: flushed}) {
+		<-flushed
+	} else {
+		// Close has stopped accepting entries but may still be draining.
+		<-s.done
+	}
 }
 
 // Close stops the sink and releases resources.
 func (s *Sink) Close() error {
-	if s.ch != nil {
-		close(s.ch)
-		<-s.done
-	}
-	if s.closer != nil {
-		return s.closer.Close()
-	}
-	return nil
+	s.closeOnce.Do(func() {
+		if s.done != nil {
+			s.mu.Lock()
+			s.closed = true
+			close(s.ch)
+			s.mu.Unlock()
+			<-s.done
+		}
+		if s.closer != nil {
+			s.closeErr = s.closer.Close()
+		}
+	})
+	return s.closeErr
 }
 
 func (s *Sink) drain() {
-	for data := range s.ch {
-		if data == nil {
-			s.done <- struct{}{}
-			return
+	defer close(s.done)
+	for entry := range s.ch {
+		if entry.flushed != nil {
+			close(entry.flushed)
+			continue
 		}
-		_, _ = s.writer.Write(data)
+		_, _ = s.writer.Write(entry.data)
 	}
-	s.done <- struct{}{}
 }
